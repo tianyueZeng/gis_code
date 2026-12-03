@@ -1,0 +1,364 @@
+---
+title: "homework6_7"
+output: html_document
+date: "2026-12-02"
+---
+
+## Originality declaration  
+
+I, [Tianyue Zeng], confirm that the work presented in this assessment is my own. Where information has been derived from other sources, I confirm that this has been indicated in the work.
+
+## AI Use Declaration
+
+ChatGPT (OpenAI) was used to support the following aspects of this project:
+1-Translate: Translation of my independently written Chinese text into English.
+2-Error Assistance: Identifying and troubleshooting errors in data wrangling, spatial joins and visualisation.
+3-Study Assistance: Help me Understand R functions as well as their arguments and applications.
+
+## Initial project scope
+### Background
+
+-what is Graffiti?
+According to the statement of San Francisco Police Department, graffiti is a crime that affects all public and private property and causes millions of dollars in unnecessary damage every year.(https://www.sanfranciscopolice.org/stay-safe/crime-prevention/graffiti-abatement)
+
+-Types of Graffiti?
+Tagger Graffiti - Ranging from high-volume simple hits to complex street art. 
+Gang Graffiti - Often used by gangs to mark turf or convey threats of violence, and sometimes copycat graffiti which mimics gang graffiti.
+Communicative Graffiti - Often isolated or spontaneous acts of youthful exuberance, but sometimes malicious or vindictive.
+Hate Graffiti - Political or racial, religious or ethnic slurs.
+https://www.sanfranciscopolice.org/stay-safe/crime-prevention/graffiti-abatement
+
+-What is Graffiti mitigation?
+The City's Graffiti Ordinance requires that private property owners abate graffiti from their buildings within 30 days.(San Francisco Public Works Code, Article 23, Section 1300: Graffiti Removal)
+
+-Which factors are Graffiti relevant with?
+POI: Bars & pubs/public space/street
+Demographic Characteristics: age/gender/income(Shobe,H. & Conklin,T.,2018), Subcultural Groups(Megler et al., 2014)
+
+
+### Question
+
+-Where were the hotspots of graffiti incidents in 2023?
+-How did graffiti density vary across neighbourhoods in Saint Francisco?
+-Is the spatial distribution of graffiti closely associated with bars & pubs density?
+-Is neighbourhood graffiti density closely associated with demographic characteristics, such as the proportion of males aged 15–24 and the number of people living in poverty?
+
+
+### Plan
+
+step01 data loading
+Ensure consistency in coordinate reference systems and import the required statistical and spatial data, such as CSV files, SHP vector data, and POI point data.
+
+step02 data munging
+-For SHP data: Filter the vector data for San Francisco.
+-For statistical data: Use left_join to merge all statistical data with the SHP vector data based on Census IDs.
+-For point data: Perform spatial joins between point data and geographic areas (st_join); match geographic areas with graffiti locations, bar distributions, demographic characteristics, and other relevant data.
+
+step03 data analysis
+-KDE核密度分析
+
+step04 visualization and analysis
+using basic method that learned from last six lessons, including tm_shape, tm_polygons and so on.
+
+step05 summary and advice
+-Propose recommendations for the graffiti incidents based on the analysis results.
+-Explain the limitations of this study
+
+## Data processing 
+### R packages
+```{r}
+library(tidyverse)
+library(sf)
+library(tmap)
+library(spatstat)
+```
+
+### data loading
+```{r}
+# loading Graffiti_csv
+# the data was filtered to include only records in 2023 on the website before downloading.
+Graffiti_csv <- read_csv(
+  "02graffiti/Graffiti_20261118.csv",
+  locale = locale(encoding = "latin1"),
+  na = "POINT (0 0)"
+) 
+
+Graffiti_csv <- Graffiti_csv %>% 
+  select(CaseID, 
+         Point, 
+         `Request Details` 
+) 
+
+Graffiti_csv <- Graffiti_csv %>%
+  drop_na(Point)
+
+Graffiti_csv <- Graffiti_csv %>%
+  extract(
+    Point,
+    into = c("Longitude", "Latitude"),
+    regex = "POINT \\((-?[0-9.]+) (-?[0-9.]+)\\)",
+    convert = TRUE,
+    remove = FALSE
+  )
+```
+
+```{r}
+# loading extra csv
+## Age_Sex
+AgeSex_csv <- read_csv(
+  "02graffiti/Age and Sex/Age_Sex.csv",
+  locale = locale(encoding = "latin1"),
+  na = "NA"
+) 
+
+## poverty
+Poverty_csv <- read_csv(
+  "02graffiti/Poverty Status in the Past 12 Months/poverty.csv",
+  locale = locale(encoding = "latin1"),
+  na = "NA"
+) 
+```
+
+```{r}
+# loading SFshp
+SFshp <- st_read("02graffiti/tl_2023_06_tract/tl_2023_06_tract.shp")
+## Ensure consistency in CRS
+SFshp84 <- st_transform(SFshp, 4326)
+st_is_longlat(SFshp84)
+```
+
+```{r}
+# loading SFpoints
+SFpoints <- st_read("00large/SanFransisco/shape/points.shp")
+## Ensure consistency in CRS
+SFpoints84 <- st_transform(SFpoints, 4326)
+st_is_longlat(SFpoints84)
+```
+
+### data munging
+```{r}
+# SFshp
+## No water, just the land of SF
+SFshp84 <- SFshp84 %>%
+  filter(COUNTYFP == "075", 
+         ALAND > 0,
+         TRACTCE != 980401
+  )
+```
+
+```{r}
+## adding area column
+SFshp84 <- SFshp84 %>%
+  mutate(
+    area_m2 = as.numeric(st_area(geometry)),
+    area_km2 = area_m2 / 1000000
+  )
+
+SFshp84 <- SFshp84 %>%
+  select(STATEFP, 
+         COUNTYFP, 
+         TRACTCE, 
+         GEOID,
+         NAMELSAD,
+         area_km2
+  ) 
+```
+
+```{r}
+# SFpoints
+## select all Pub & Bar before 2023 (2023 included)
+SFpoints84 <- SFpoints84 %>%
+  filter(as.integer(substr(timestamp, 1, 4)) <= 2023)
+
+SFpoints84 <- SFpoints84 %>%
+  filter(type %in%  c("pub", "bar"))
+
+```
+
+```{r}
+# Graffiti
+## Point-in-polygon spatial joins, st_join()
+Graffiti_sf <- Graffiti_csv %>%
+  drop_na(Longitude, Latitude) %>%
+  st_as_sf(
+    coords = c("Longitude", "Latitude"),
+    crs = 4326
+  )
+
+# Graffiti point data connected with SHP, st_join()
+Graffiti <- st_join(SFshp84, Graffiti_sf)
+```
+
+```{r}
+# AgeSex.csv
+## Transpose rows and columns
+AgeSex_csv <- AgeSex_csv %>%
+  mutate(`Geographic Area Name` = str_remove(
+    `Geographic Area Name`, 
+    "; San Francisco County; California"
+  ))
+
+## sum
+AgeSex_csv <- AgeSex_csv %>%
+  mutate(Percent_males_15_24 = Percent_Male_15_19 + Percent_Male_20_24)
+```
+
+```{r}
+# Poverty.csv
+## Transpose rows and columns
+Poverty_csv <- Poverty_csv %>%
+  mutate(`Geographic Area Name` = str_remove(
+    `Geographic Area Name`, 
+    "; San Francisco County; California"
+  ))
+
+```
+
+```{r}
+## join AgeSex
+SFshp84 <- SFshp84 %>%
+  left_join(
+    AgeSex_csv,
+    by = c("NAMELSAD" = "Geographic Area Name")
+  )
+
+SFshp84 <- SFshp84 %>%
+  select(-Percent_Male_15_19, 
+         -Percent_Male_20_24)
+```
+
+```{r}
+## join Poverty
+SFshp84 <- SFshp84 %>%
+  left_join(
+    Poverty_csv,
+    by = c("NAMELSAD" = "Geographic Area Name")
+  )
+
+```
+
+```{r}
+# Pubs & Bars points connected with shp
+PBs <- st_join(SFshp84, SFpoints84)
+```
+
+## Data analysis
+### KDE核密度分析
+```{r}
+# set a window as the borough boundary
+SFshp_m <- st_transform(SFshp84, 32610) #WGS 84/Pseudo-Mercato
+window <- as.owin(SFshp_m)
+
+#create a ppp object；创建ppp
+Graffiti_m <- st_transform(Graffiti_sf, 32610)
+coords <- st_coordinates(Graffiti_m)
+Graffiti.ppp <- ppp(
+  x = coords[,1],
+  y = coords[,2],
+  window = window
+)
+
+```
+
+```{r}
+# Check ppp object
+Graffiti.ppp %>%
+  plot(.,pch=16,cex=0.5, 
+       main="Graffti")
+```
+
+```{r}
+# KDE核密度分析，影响范围(直径sigma)的变化会影响最终结果
+## sigma1
+Graffiti.ppp %>%
+  density(., sigma=500) %>%
+  plot()
+```
+
+### Spatial Autocorrelation Analysis 空间自相关分析
+```{r}
+
+```
+
+
+```{r}
+
+```
+
+```{r}
+
+```
+
+```{r}
+# Scatter Plot - Graffiti+Poverty
+ggplot(SF_graffiti, aes(x = Percent_Poverty, y = Gra_Density)) +
+  geom_point(color = "steelblue", alpha = 0.6) +
+  geom_smooth(method = "lm", color = "red", se = TRUE) +
+  labs(
+    title = "Relationship between Poverty and Graffiti Density",
+    x = "Poverty Rate (%)",
+    y = "Graffiti Density (incidents/km²)"
+  ) +
+  theme_minimal()
+
+# Not a Strong linear relationship :(
+```
+
+```{r}
+# Scatter Plot - Graffiti+PBs
+ggplot(SF_graffiti, aes(x = PBs_Density, y = Gra_Density)) +
+  geom_point(color = "steelblue", alpha = 0.6) +
+  geom_smooth(method = "lm", color = "red", se = TRUE) +
+  labs(
+    title = "Relationship between Bar and Graffiti Density",
+    x = "Bar and Pub Density (per km²)",
+    y = "Graffiti Density (incidents/km²)"
+  ) +
+  theme_minimal()
+
+# Several outliers and Not a Strong linear relationship also :(
+```
+
+
+## Interpretation of results
+
+To account for the influence of area size on graffiti incidents, graffiti crimes were standardised in this analysis. The results show that areas with higher graffiti density in 2023 were mainly concentrated in central San Francisco, including Haight-Ashbury, the Mission District, and Castro/Upper Market. The highest graffiti density was observed in part of Haight-Ashbury (Census Tract 166.02). This spatial pattern may be associated with the demographic and socioeconomic characteristics of these neighbourhoods. Drawing on the findings of Shobe et al.(2018), this analysis selected three potential explanatory variables: the proportion of males aged 15–24, the neighbourhood poverty rate, and the number of hotels.
+
+The practice suggests that there is no clear spatial correlation between graffiti density and the proportion of males aged 15–24 in neighbourhoods. Therefore, it cannot simply be assumed that graffiti density is associated with the number of young males, nor can graffiti incidents be directly attributed to this demographic group.
+
+The practice also suggests a relatively clear spatial relationship between graffiti density and poverty rates. In San Francisco, populations experiencing poverty are concentrated in the city centre and the northern parts of the central urban area, such as Haight-Ashbury, the Mission District, and Japantown. These areas largely overlap with those where Graffiti Density > 8. One possible explanation is that areas with higher poverty rates may have insufficient monitoring and maintenance, allowing graffiti to remain for longer periods and potentially attracting further graffiti activity. This interpretation is consistent with the San Francisco Police Department's assessment of graffiti mitigation.
+
+The exploratory analysis also suggests a strong spatial correlation between graffiti distribution and bar density. One possible explanation is that pubs and bars may attract subcultural groups, some of which may be associated with graffiti-related offences. Therefore, areas with a high density of pubs and bars could be prioritised for graffiti monitoring and mitigation.
+
+## criticality
+
+-Limitations
+This study only used *geom_smooth(method = "lm")* to conduct a preliminary assessment of the relationships between variables. More rigorous statistical methods should be applied in subsequent analyses, resulting in significant limitations in the criteria used to assess whether potential influencing factors are associated with graffiti distribution.
+For example, the relationship between poverty rates and graffiti distribution should be examined using more scientific statistical methods (Pearson's correlation, OLS, etc.). And the spatial relationship between the distribution of bars and graffiti should be assessed using spatial point pattern analysis methods, such as kernel density estimation (KDE). I will refine and adjust these aspects of the analysis by incorporating methods introduced in subsequent course sessions.
+
+-Research methods
+This practice is based on the basic analytical methods learned in class. As the course has not yet covered quantitative methods, this exercise only involves basic data retrieval, data analysis, and data visualisation. As the course progresses, appropriate analytical methods will be selected according to different research topics in the future, including multiple linear regression, spatial autocorrelation, DBSCAN clustering and so on.
+
+-Dataset
+To better incorporate geographical factors into the analysis, the neighbourhood boundaries of San Francisco should ideally have been displayed on the maps. However, due to the lack of relevant data on OSM and difficulties in downloading data from official government websites, this study was unable to find a suitable method to incorporate these boundaries. This is an area for further improvement.
+
+
+-------------------------------------------------------------------------------------------------------
+
+## Reference
+
+U.S. Census Bureau, U.S. Department of Commerce, (n.d.), Age and Sex, American Community Survey, ACS 5-Year Estimates Subject Tables, Table S0101, accessed on November 18, 2026, https://data.census.gov/table/ACSST5Y2023.S0101?q=S0101.
+
+U.S. Census Bureau, (n.d.), Poverty Status in the Past 12 Months, American Community Survey, ACS 5-Year Estimates Subject Tables, Table S1701, accessed on November 18, 2026, https://data.census.gov/table/ACSST5Y2023.S1701?g=010XX00US$8600000.
+
+Shobe, H. and Conklin, T. (2018) ‘Geographies of Graffiti Abatement: Zero
+Tolerance in Portland, San Francisco, and Seattle’, Professional Geographer,
+70(4), pp. 624–632. doi:10.1080/00330124.2018.1443476.
+
+San Francisco Police Department (n.d.) Graffiti Abatement. Available at: https://www.sanfranciscopolice.org/stay-safe/crime-prevention/graffiti-abatement (Accessed: 21 November 2026).
+
+San Francisco Public Works (n.d.) Graffiti. Available at: https://sfpublicworks.org/services/graffiti (Accessed: 21 November 2026).
+
+Megler, V., Banis, D. and Chang, H. (2014) ‘Spatial analysis of graffiti in San Francisco’, Applied Geography, 54, pp. 63–73. https://doi.org/10.1016/j.apgeog.2014.06.031.
+
+
