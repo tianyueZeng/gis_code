@@ -614,6 +614,7 @@ RvL：130 具有非常大的残差，但杠杆值相对较低；4 和108具有�
 nobs(SF_model)
 nrow(SF_graffiti)
 
+# original OLS
 # Test spatial autocorrelation of OLS residuals
 lm.morantest(
   SF_model,
@@ -631,6 +632,7 @@ summary(SF_model)
 ```
 
 ```{r}
+# Model 2 — Log-linear Mode
 # Construct log-transformed OLS model
 SF_model_log <- lm(
   log1p(Gra_Density) ~ Percent_Poverty +
@@ -648,6 +650,72 @@ plot(SF_model_log)
 par(mfrow = c(1, 1))
 ```
 线性假设仍未得到充分满足
+```{r}
+# Log-log Model
+SF_model_log2 <- lm(
+  log1p(Gra_Density) ~
+    log1p(Percent_Poverty) +
+    log1p(PB_Density),
+  data = SF_graffiti
+)
+
+summary(SF_model_log2)
+```
+
+```{r}
+# Check diagnostic Plots again
+par(mfrow = c(2, 2))
+plot(SF_model_log2)
+par(mfrow = c(1, 1))
+```
+log-log的拟合度比前两个模型明显改善
+
+#### VIF检验
+```{r}
+# Check multicollinearity
+vif(SF_model_log2)
+
+# Check sample size
+nobs(SF_model_log2)
+nrow(SF_graffiti)
+```
+结果说明 Log-log OLS 模型不存在明显的多重共线性问题，而且没有因缺失值损失研究样本
+
+#### Residual Moran's I
+```{r}
+# Check spatial autocorrelation of residuals
+lm.morantest(
+  SF_model_log2,
+  SF_lw,
+  zero.policy = TRUE
+)
+```
+根据残差的 Moran's I 和对应的 p-value
+由于模型使用了对数转换，因此这里的实际值和预测值均为对数尺度下的涂鸦密度
+残差 Moran's I = 0.55 说明residual具有明显的正空间自相关
+说明这个OLS模型存在空间因素上的系统性误差
+
+```{r}
+# Add OLS residuals to spatial data
+SF_graffiti$Residuals <- residuals(SF_model_log2)
+
+# Map residuals
+tm_shape(SF_graffiti) +
+  tm_polygons(
+    fill = "Residuals",
+    fill.scale = tm_scale_intervals(
+      values = "brewer.rd_bu",
+      midpoint = 0,
+      style = "equal"
+    ),
+    fill.legend = tm_legend(
+      title = "OLS Residuals"
+    )
+  ) +
+  tm_compass() +
+  tm_scalebar()
+```
+Positive Residual 代表模型低估了实际值，Negative Residual 代表模型高估了实际值
 
 ## Interpretation of results
 
