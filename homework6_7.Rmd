@@ -41,7 +41,7 @@ Demographic Characteristics: age/gender/income(Shobe,H. & Conklin,T.,2018), Subc
 -Where were the hotspots of graffiti incidents in 2023?
 -How did graffiti density vary across neighbourhoods in Saint Francisco?
 -Is the spatial distribution of graffiti closely associated with bars & pubs density?
--Is neighbourhood graffiti density closely associated with demographic characteristics, such as the proportion of males aged 15–24 and the number of people living in poverty?
+-Is neighbourhood graffiti density closely associated with demographic characteristics, for example the number of people living in poverty?
 
 
 ### Plan
@@ -108,13 +108,6 @@ Graffiti_csv <- Graffiti_csv %>%
 
 ```{r}
 # loading extra csv
-## Age_Sex
-AgeSex_csv <- read_csv(
-  "02graffiti/Age and Sex/Age_Sex.csv",
-  locale = locale(encoding = "latin1"),
-  na = "NA"
-) 
-
 ## poverty
 Poverty_csv <- read_csv(
   "02graffiti/Poverty Status in the Past 12 Months/poverty.csv",
@@ -197,25 +190,6 @@ Graffiti_sf <- Graffiti_csv %>%
 Graffiti_m <- Graffiti_sf %>%
   st_transform(32610) %>%
   st_filter(SFshp_m)
-```
-
-```{r}
-# AgeSex.csv
-## Clean geographic area names and calculate percentages
-
-AgeSex_clean <- AgeSex_csv %>%
-  mutate(
-    `Geographic Area Name` = str_remove(
-      `Geographic Area Name`,
-      "; San Francisco County; California"
-    ),
-    Percent_males_15_24 =
-      Percent_Male_15_19 + Percent_Male_20_24
-  ) %>%
-  select(
-    `Geographic Area Name`,
-    Percent_males_15_24
-  )
 ```
 
 ```{r}
@@ -339,7 +313,6 @@ SF_stats <- SF_graffiti %>%
   select(
     Gra_Density,
     PB_Density,
-    Percent_males_15_24,
     Percent_Poverty
   )
 
@@ -611,9 +584,7 @@ corrplot(
 ```{r}
 # 1. Construct OLS Model 构建模型
 SF_model <- lm(
-  Gra_Density ~ Percent_Poverty +
-    Percent_males_15_24 +
-    PB_Density,
+  Gra_Density ~ Percent_Poverty + PB_Density,
   data = SF_graffiti
 )
 
@@ -652,7 +623,6 @@ lm.morantest(
 
 SF_model <- lm(
   Gra_Density ~ Percent_Poverty +
-    Percent_males_15_24 +
     PB_Density,
   data = SF_graffiti
 )
@@ -664,7 +634,6 @@ summary(SF_model)
 # Construct log-transformed OLS model
 SF_model_log <- lm(
   log1p(Gra_Density) ~ Percent_Poverty +
-    Percent_males_15_24 +
     PB_Density,
   data = SF_graffiti
 )
@@ -682,11 +651,9 @@ par(mfrow = c(1, 1))
 
 ## Interpretation of results
 
-To account for the influence of area size on graffiti incidents, graffiti crimes were standardised in this analysis. The results show that areas with higher graffiti density in 2023 were mainly concentrated in central San Francisco, including Haight-Ashbury, the Mission District, and Castro/Upper Market. The highest graffiti density was observed in part of Haight-Ashbury (Census Tract 166.02). This spatial pattern may be associated with the demographic and socioeconomic characteristics of these neighbourhoods. Drawing on the findings of Shobe et al.(2018), this analysis selected three potential explanatory variables: the proportion of males aged 15–24, the neighbourhood poverty rate, and the number of hotels.
+To account for the influence of area size on graffiti incidents, graffiti crimes were standardised in this analysis. The results show that areas with higher graffiti density in 2023 were mainly concentrated in central San Francisco, including Haight-Ashbury, the Mission District, and Castro/Upper Market. The highest graffiti density was observed in part of Haight-Ashbury (Census Tract 166.02). This spatial pattern may be associated with the demographic and socioeconomic characteristics of these neighbourhoods. Drawing on the findings of Shobe et al.(2018), this analysis selected three potential explanatory variables: the neighbourhood poverty rate, and the number of pubs and bars.
 
-The practice suggests that there is no clear spatial correlation between graffiti density and the proportion of males aged 15–24 in neighbourhoods. Therefore, it cannot simply be assumed that graffiti density is associated with the number of young males, nor can graffiti incidents be directly attributed to this demographic group.
-
-The practice also suggests a relatively clear spatial relationship between graffiti density and poverty rates. In San Francisco, populations experiencing poverty are concentrated in the city centre and the northern parts of the central urban area, such as Haight-Ashbury, the Mission District, and Japantown. These areas largely overlap with those where Graffiti Density > 8. One possible explanation is that areas with higher poverty rates may have insufficient monitoring and maintenance, allowing graffiti to remain for longer periods and potentially attracting further graffiti activity. This interpretation is consistent with the San Francisco Police Department's assessment of graffiti mitigation.
+The practice suggests a relatively clear spatial relationship between graffiti density and poverty rates. In San Francisco, populations experiencing poverty are concentrated in the city centre and the northern parts of the central urban area, such as Haight-Ashbury, the Mission District, and Japantown. These areas largely overlap with those where Graffiti Density > 8. One possible explanation is that areas with higher poverty rates may have insufficient monitoring and maintenance, allowing graffiti to remain for longer periods and potentially attracting further graffiti activity. This interpretation is consistent with the San Francisco Police Department's assessment of graffiti mitigation.
 
 The exploratory analysis also suggests a strong spatial correlation between graffiti distribution and bar density. One possible explanation is that pubs and bars may attract subcultural groups, some of which may be associated with graffiti-related offences. Therefore, areas with a high density of pubs and bars could be prioritised for graffiti monitoring and mitigation.
 
