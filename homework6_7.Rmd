@@ -76,6 +76,7 @@ library(tmap)
 library(spatstat)
 library(spdep)
 library(car)
+library(GWmodel)
 ```
 
 ### data loading
@@ -704,8 +705,163 @@ lm.morantest(
 
 ### Geographically Weighted Regression (GWR)
 ```{r}
+# Check CRS
+st_crs(SF_graffiti)
 
+# create new varaibles
+# 根据model2创建新变量，方便后续 GWR 结果提取和制图
+SF_gwr <- SF_graffiti %>%
+  mutate(
+    log_Gra = log1p(Gra_Density),
+    log_Poverty = log1p(Percent_Poverty),
+    log_PB = log1p(PB_Density)
+  )
 ```
+
+```{r}
+# Bandwidth Selection----Select optimal bandwidth
+SF_bw <- bw.gwr(
+  log_Gra ~ log_Poverty + log_PB,
+  data = SF_gwr,
+  approach = "AICc",
+  kernel = "bisquare",
+  adaptive = TRUE
+)
+
+SF_bw
+```
+
+```{r}
+# create GWR model
+SF_gwr_model <- gwr.basic(
+  log_Gra ~ log_Poverty + log_PB,
+  data = SF_gwr,
+  bw = SF_bw,
+  kernel = "bisquare",
+  adaptive = TRUE
+)
+
+SF_gwr_model
+```
+
+```{r}
+# mapping GWR
+
+# 提取 GWR 的空间分析结果
+SF_gwr_results <- st_as_sf(SF_gwr_model$SDF)
+names(SF_gwr_results)
+
+# Local Coefficients of Poverty
+tm_shape(SF_gwr_results) +
+  tm_polygons(
+    fill = "log_Poverty",
+    fill.scale = tm_scale_intervals(
+      values = "brewer.rd_bu",
+      midpoint = 0,
+      style = "equal"
+    ),
+    fill.legend = tm_legend(
+      title = "Local Poverty Coefficient"
+    )
+  ) +
+  tm_compass() +
+  tm_scalebar()
+```
+
+```{r}
+# Local Coefficients of Pub Density
+tm_shape(SF_gwr_results) +
+  tm_polygons(
+    fill = "log_PB",
+    fill.scale = tm_scale_intervals(
+      values = "brewer.rd_bu",
+      midpoint = 0,
+      style = "equal"
+    ),
+    fill.legend = tm_legend(
+      title = "Local Pub Density Coefficient"
+    )
+  ) +
+  tm_compass() +
+  tm_scalebar()
+```
+
+```{r}
+# local R2
+tm_shape(SF_gwr_results) +
+  tm_polygons(
+    fill = "Local_R2",
+    fill.scale = tm_scale_intervals(
+      values = "brewer.blues",
+      style = "jenks"
+    ),
+    fill.legend = tm_legend(
+      title = "Local R-squared"
+    )
+  ) +
+  tm_compass() +
+  tm_scalebar()
+```
+
+```{r}
+# Check available variables
+names(SF_gwr_results)
+
+# Check sample size
+nrow(SF_gwr_results)
+nrow(SF_graffiti)
+
+# Moran's I of GWR residuals
+moran.test(
+  SF_gwr_results$residual,
+  SF_lw,
+  zero.policy = TRUE
+)
+```
+
+```{r}
+# compare OLS with GWR
+# 用一张表对比OLS和GWR
+
+# Calculate AICc for OLS
+n <- nobs(SF_model_log2)
+k <- length(coef(SF_model_log2)) + 1
+
+OLS_AICc <- AIC(SF_model_log2) +
+  (2 * k * (k + 1)) / (n - k - 1)
+
+# Model comparison
+Model_comparison <- data.frame(
+  Model = c("OLS", "GWR"),
+
+  R2 = c(
+    summary(SF_model_log2)$r.squared,
+    SF_gwr_model$GW.diagnostic$gw.R2
+  ),
+
+  Adjusted_R2 = c(
+    summary(SF_model_log2)$adj.r.squared,
+    SF_gwr_model$GW.diagnostic$gwR2.adj
+  ),
+
+  AICc = c(
+    OLS_AICc,
+    SF_gwr_model$GW.diagnostic$AICc
+  ),
+
+  Residual_Moran_I = c(
+    0.557815360,
+    0.059328513
+  )
+)
+
+Model_comparison
+```
+R² 提高说明 GWR 能够解释更多的*因变量变异（Variation in the Dependent Variable）*
+残差莫兰指数下降说明 GWR 模型的*残余空间自相关（Residual Spatial Autocorrelation）*明显减弱
+--------------------------------------------结论-------------------------------------------------------
+与 OLS 模型相比，GWR 模型的 R² 从0.2247提高至0.7980，说明在考虑变量关系的空间差异之后，模型能够更好地解释不同区域之间的涂鸦密度差异
+解释因变量变异：模型在多大程度上能够解释为什么不同观测对象的因变量数值有高有低
 
 ## Interpretation of results
 
