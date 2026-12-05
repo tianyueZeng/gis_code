@@ -42,6 +42,7 @@ Demographic Characteristics: age/gender/income(Shobe,H. & Conklin,T.,2018), Subc
 -How did graffiti density vary across neighbourhoods in Saint Francisco?
 -Is the spatial distribution of graffiti closely associated with bars & pubs density?
 -Is neighbourhood graffiti density closely associated with demographic characteristics, for example the number of people living in poverty?
+-What suggestions can be provided for graffiti mitigation according to the research result？
 
 
 ### Plan
@@ -580,7 +581,7 @@ corrplot(
 )
 ```
 
-### OLS分析 (普通最小二乘回归)
+### OLS Regression
 ```{r}
 # 1. Construct OLS Model 构建模型
 SF_model <- lm(
@@ -593,6 +594,7 @@ summary(SF_model)
 ```
 
 ```{r}
+# Model Diagnostics 模型诊断
 vif(SF_model)
 ```
 
@@ -610,28 +612,7 @@ RvL：130 具有非常大的残差，但杠杆值相对较低；4 和108具有�
 ----------------------------------线性假设仍未得到充分满足---------------------------------------------
 
 ```{r}
-# Spatial Autocorrelation of Residuals (残差空间自相关)
-nobs(SF_model)
-nrow(SF_graffiti)
-
-# original OLS
-# Test spatial autocorrelation of OLS residuals
-lm.morantest(
-  SF_model,
-  SF_lw,
-  zero.policy = TRUE
-)
-
-SF_model <- lm(
-  Gra_Density ~ Percent_Poverty +
-    PB_Density,
-  data = SF_graffiti
-)
-
-summary(SF_model)
-```
-
-```{r}
+# Model Optimisation 模型优化
 # Model 2 — Log-linear Mode
 # Construct log-transformed OLS model
 SF_model_log <- lm(
@@ -661,6 +642,9 @@ SF_model_log2 <- lm(
 
 summary(SF_model_log2)
 ```
+模型显示，贫困率与graffiti的密度关联性不显著，酒吧的密度则与graffiti密度有显著的正向关联。
+在控制酒吧密度后，没有充分的统计证据表明贫困率与涂鸦密度存在显著关联；而在控制贫困率后，酒吧密度越高的区域，往往具有越高的涂鸦密度
+All in all,在目前选取的两个自变量中，酒吧密度表现出了更明确的统计关联，而贫困率没有表现出显著的独立关联
 
 ```{r}
 # Check diagnostic Plots again
@@ -668,7 +652,7 @@ par(mfrow = c(2, 2))
 plot(SF_model_log2)
 par(mfrow = c(1, 1))
 ```
-log-log的拟合度比前两个模型明显改善
+log-log的拟合度比前两个模型明显改善，选择log-log模型为最终模型
 
 #### VIF检验
 ```{r}
@@ -682,19 +666,6 @@ nrow(SF_graffiti)
 结果说明 Log-log OLS 模型不存在明显的多重共线性问题，而且没有因缺失值损失研究样本
 
 #### Residual Moran's I
-```{r}
-# Check spatial autocorrelation of residuals
-lm.morantest(
-  SF_model_log2,
-  SF_lw,
-  zero.policy = TRUE
-)
-```
-根据残差的 Moran's I 和对应的 p-value
-由于模型使用了对数转换，因此这里的实际值和预测值均为对数尺度下的涂鸦密度
-残差 Moran's I = 0.55 说明residual具有明显的正空间自相关
-说明这个OLS模型存在空间因素上的系统性误差
-
 ```{r}
 # Add OLS residuals to spatial data
 SF_graffiti$Residuals <- residuals(SF_model_log2)
@@ -715,21 +686,45 @@ tm_shape(SF_graffiti) +
   tm_compass() +
   tm_scalebar()
 ```
-Positive Residual 代表模型低估了实际值，Negative Residual 代表模型高估了实际值
+说明旧金山市中心区域的涂鸦密度在被模型低估了，周边区域涂鸦密度则被高估。这说明 OLS 模型的高估和低估并不是随机地分布在城市中，而是表现出明显的空间聚集特征
+
+```{r}
+# Check spatial autocorrelation of residuals
+lm.morantest(
+  SF_model_log2,
+  SF_lw,
+  zero.policy = TRUE
+)
+```
+根据残差的 Moran's I 和对应的 p-value
+由于模型使用了对数转换，因此这里的实际值和预测值均为对数尺度下的涂鸦密度
+残差 Moran's I = 0.55 说明residual具有明显的正空间自相关
+
+总体来说，该模型仅能解释约22.47%的对数转换后的涂鸦密度变化，这表明其他因素也可能影响其空间分布。
+
+### Geographically Weighted Regression (GWR)
+```{r}
+
+```
 
 ## Interpretation of results
 
-To account for the influence of area size on graffiti incidents, graffiti crimes were standardised in this analysis. The results show that areas with higher graffiti density in 2023 were mainly concentrated in central San Francisco, including Haight-Ashbury, the Mission District, and Castro/Upper Market. The highest graffiti density was observed in part of Haight-Ashbury (Census Tract 166.02). This spatial pattern may be associated with the demographic and socioeconomic characteristics of these neighbourhoods. Drawing on the findings of Shobe et al.(2018), this analysis selected three potential explanatory variables: the neighbourhood poverty rate, and the number of pubs and bars.
+To account for the influence of area size on graffiti incidents, graffiti crimes were standardised in this analysis. The results show that areas with higher graffiti density in 2023 were mainly concentrated in central San Francisco, including Haight-Ashbury, the Mission District, and Castro/Upper Market. The highest graffiti density was observed in part of Haight-Ashbury (Census Tract 166.02). This spatial pattern may be associated with the demographic and socioeconomic characteristics of these neighbourhoods. Drawing on the findings of Shobe et al.(2018), this analysis selected 
+two potential explanatory variables: the neighbourhood poverty rate and the number of pubs and bars.
 
-The practice suggests a relatively clear spatial relationship between graffiti density and poverty rates. In San Francisco, populations experiencing poverty are concentrated in the city centre and the northern parts of the central urban area, such as Haight-Ashbury, the Mission District, and Japantown. These areas largely overlap with those where Graffiti Density > 8. One possible explanation is that areas with higher poverty rates may have insufficient monitoring and maintenance, allowing graffiti to remain for longer periods and potentially attracting further graffiti activity. This interpretation is consistent with the San Francisco Police Department's assessment of graffiti mitigation.
+The exploratory analysis suggests that存在一定的positive线性关系 between poverty rate，bar density and graffiti density。其中，poverty rate和graffiti distribution之间不存在明显的独立线性关系。bar density and graffiti distribution之间则存在一定程度的spatial correlation，OLS模型并不能完美地概括这几个变量之间的关系。
 
-The exploratory analysis also suggests a strong spatial correlation between graffiti distribution and bar density. One possible explanation is that pubs and bars may attract subcultural groups, some of which may be associated with graffiti-related offences. Therefore, areas with a high density of pubs and bars could be prioritised for graffiti monitoring and mitigation.
+One possible explanation is that pubs and bars may attract subcultural groups, some of which may be associated with graffiti-related offences. Therefore, areas with a high density of pubs and bars could be prioritised for graffiti monitoring and mitigation. This interpretation is consistent with the San Francisco Police Department's assessment of graffiti mitigation.
+
+实验also表明，poverty rate虽然在散点图上显示出了与涂鸦密度的正相关性，但是在OLS model上，却没有显示出显著的独立关联。这可能是因为poverty rate 和 graffiti density之间存在空间非平稳性。同时，poverty rate作为社会经济指标，可能不是直接影响graffiti density，而是通过影响街区管理、街区建筑空间等spatial factors对graffiti density 产生影响，但这仍然是一种需要进一步验证的理论解释。
+
 
 ## criticality
 
 -Limitations
-This study only used *geom_smooth(method = "lm")* to conduct a preliminary assessment of the relationships between variables. More rigorous statistical methods should be applied in subsequent analyses, resulting in significant limitations in the criteria used to assess whether potential influencing factors are associated with graffiti distribution.
-For example, the relationship between poverty rates and graffiti distribution should be examined using more scientific statistical methods (Pearson's correlation, OLS, etc.). And the spatial relationship between the distribution of bars and graffiti should be assessed using spatial point pattern analysis methods, such as kernel density estimation (KDE). I will refine and adjust these aspects of the analysis by incorporating methods introduced in subsequent course sessions.
+1.涂鸦报告数量并不等同于涂鸦实际数量，市中心报告数量多/密度大可能有市区人流量大、目击者多
+2.模型对graffit density的解释度只有0.2247，证明还有其他因素对graffiti density产生影响，后期应该探索更多的相关变量（人口密度、土地利用、商业活动、街道人流等变量）与graffiti density之间的关系。
+3.残差的空间依赖性可能影响 OLS 显著性检验的可靠性
 
 -Research methods
 This practice is based on the basic analytical methods learned in class. As the course has not yet covered quantitative methods, this exercise only involves basic data retrieval, data analysis, and data visualisation. As the course progresses, appropriate analytical methods will be selected according to different research topics in the future, including multiple linear regression, spatial autocorrelation, DBSCAN clustering and so on.
