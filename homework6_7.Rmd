@@ -98,6 +98,7 @@ Graffiti_csv <- Graffiti_csv %>%
 Graffiti_csv <- Graffiti_csv %>%
   drop_na(Point)
 
+# ???
 Graffiti_csv <- Graffiti_csv %>%
   extract(
     Point,
