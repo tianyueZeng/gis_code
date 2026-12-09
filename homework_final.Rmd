@@ -1,0 +1,896 @@
+---
+title: "homework_final"
+output: html_document
+date: "2026-12-02"
+---
+
+## Originality declaration  
+
+I, [Tianyue Zeng], confirm that the work presented in this assessment is my own. Where information has been derived from other sources, I confirm that this has been indicated in the work.
+
+## AI Use Declaration
+
+ChatGPT (OpenAI) was used to support the following aspects of this project:
+1-Translate: Translation of my independently written Chinese text into English.
+2-Error Assistance: Identifying and troubleshooting errors in data wrangling, spatial joins and visualisation.
+3-Study Assistance: Help me Understand R functions as well as their arguments and applications.
+
+## Initial project scope
+### Background
+
+-what is Graffiti?
+According to the statement of San Francisco Police Department, graffiti is a crime that affects all public and private property and causes millions of dollars in unnecessary damage every year.(https://www.sanfranciscopolice.org/stay-safe/crime-prevention/graffiti-abatement)
+
+-Types of Graffiti?
+Tagger Graffiti - Ranging from high-volume simple hits to complex street art. 
+Gang Graffiti - Often used by gangs to mark turf or convey threats of violence, and sometimes copycat graffiti which mimics gang graffiti.
+Communicative Graffiti - Often isolated or spontaneous acts of youthful exuberance, but sometimes malicious or vindictive.
+Hate Graffiti - Political or racial, religious or ethnic slurs.
+https://www.sanfranciscopolice.org/stay-safe/crime-prevention/graffiti-abatement
+
+-What is Graffiti mitigation?
+The City's Graffiti Ordinance requires that private property owners abate graffiti from their buildings within 30 days.(San Francisco Public Works Code, Article 23, Section 1300: Graffiti Removal)
+
+-Which factors are Graffiti relevant with?
+POI: Bars & pubs/public space/street
+Demographic Characteristics: age/gender/income(Shobe,H. & Conklin,T.,2018), Subcultural Groups(Megler et al., 2014)
+
+
+### Question
+
+-Where were the hotspots of graffiti incidents in 2023?
+-How did graffiti density vary across neighbourhoods in Saint Francisco?
+-Is the spatial distribution of graffiti closely associated with bars & pubs density?
+-Is neighbourhood graffiti density closely associated with demographic characteristics, for example the number of people living in poverty?
+-What suggestions can be provided for graffiti mitigation according to the research result？
+
+
+### Plan
+
+step01 data loading
+Loading R packages needed.
+Ensure consistency in coordinate reference systems and import the required statistical and spatial data, such as CSV files, SHP vector data, and POI point data.
+
+step02 data munging
+-For SHP data: Filter the vector data for San Francisco.
+-For statistical data: Use left_join to merge all statistical data with the SHP vector data based on Census IDs.
+-For point data: Perform spatial joins between point data and geographic areas (st_join); match geographic areas with graffiti locations, bar distributions, demographic characteristics, and other relevant data.
+
+step03 data analysis
+-KDE核密度分析
+
+step04 visualization and analysis
+using basic method that learned from last six lessons, including tm_shape, tm_polygons and so on.
+
+step05 summary and advice
+-Propose recommendations for the graffiti incidents based on the analysis results.
+-Explain the limitations of this study
+
+## Data processing 
+### R packages
+```{r}
+library(tidyverse)
+library(sf)
+library(tmap)
+library(spatstat)
+library(spdep)
+library(car)
+library(GWmodel)
+```
+
+### data loading
+```{r}
+# loading Graffiti_csv
+Graffiti_csv <- read_csv(
+  "02graffiti/Graffiti_20261118.csv",
+  locale = locale(encoding = "latin1"),
+  na = c("", "NA", "POINT (0 0)")
+)
+```
+
+*extract() 正则表达式并不是错误，但你的 Point 本身就是 WKT 格式，可以直接通过 st_as_sf() 转换为空间点*
+Graffiti_csv <- Graffiti_csv %>%
+  extract(
+    Point,
+    into = c("Longitude", "Latitude"),
+    regex = "POINT \\((-?[0-9.]+) (-?[0-9.]+)\\)",
+    convert = TRUE,
+    remove = FALSE
+  )
+
+```{r}
+# loading census tract boundaries
+SFshp <- st_read(
+  "02graffiti/tl_2023_06_tract/tl_2023_06_tract.shp"
+)
+```
+
+```{r}
+# loading extra csv
+## poverty
+Poverty_csv <- read_csv(
+  "02graffiti/Poverty Status in the Past 12 Months/poverty.csv",
+  locale = locale(encoding = "latin1"),
+  na = "NA"
+) 
+```
+
+```{r}
+## POIs
+# loading SFpoints
+SFpoints <- st_read(
+  "00large/SanFransisco/shape/points.shp"
+)
+```
+
+### data munging
+```{r}
+# SFshp
+## Exclude census tracts with no land area
+## Census tract boundaries
+
+# Select census tracts in San Francisco
+SFshp_m <- SFshp %>%
+  filter(
+    COUNTYFP == "075",
+    ALAND > 0,
+    TRACTCE != "980401"
+  ) %>%
+  st_make_valid() %>%
+  st_transform(32610) %>%
+  mutate(
+    area_km2 = ALAND / 1000000
+  ) %>%
+  select(
+    GEOID,
+    TRACTCE,
+    NAMELSAD,
+    area_km2
+  )
+```
+
+```{r}
+# PBs
+
+SFpoints_m <- SFpoints %>%
+  filter(
+    as.integer(substr(timestamp, 1, 4)) <= 2023,
+    type %in% c("pub", "bar")
+  ) %>%
+  st_transform(32610) %>%
+  st_filter(SFshp_m)
+
+## OSM 的 timestamp 不能准确代表某个地点的开业时间，因此你只能将其作为时间筛选的近似依据，而不能认为已经准确重建了 2023 年的地点分布
+```
+
+```{r}
+# Graffiti
+## Convert the CSV data into spatial points
+Graffiti_sf <- Graffiti_csv %>%
+  drop_na(Longitude, Latitude) %>%
+  st_as_sf(
+    coords = c("Longitude", "Latitude"),
+    crs = 4326
+  )
+
+## Transform CRS and select the study area
+
+Graffiti_m <- Graffiti_sf %>%
+  st_transform(32610) %>%
+  st_filter(SFshp_m)
+```
+
+```{r}
+# Poverty.csv
+## Clean geographic area names
+
+Poverty_clean <- Poverty_csv %>%
+  mutate(
+    `Geographic Area Name` = str_remove(
+      `Geographic Area Name`,
+      "; San Francisco County; California"
+    )
+  )
+```
+
+```{r}
+## join Poverty
+SFshp84 <- SFshp84 %>%
+  left_join(
+    Poverty_csv,
+    by = c("NAMELSAD" = "Geographic Area Name")
+  )
+
+```
+
+```{r}
+# check join key
+anyDuplicated(AgeSex_clean$`Geographic Area Name`)
+anyDuplicated(Poverty_clean$`Geographic Area Name`)
+```
+
+```{r}
+# Join AgeSex and Poverty data
+SFshp_m <- SFshp_m %>%
+  left_join(
+    AgeSex_clean,
+    by = c("NAMELSAD" = "Geographic Area Name")
+  ) %>%
+  left_join(
+    Poverty_clean,
+    by = c("NAMELSAD" = "Geographic Area Name")
+  )
+```
+
+这是相比原始代码最重要的修改
+直接统计每个 Census Tract 内的 Graffiti 和 Pubs & Bars 数量
+```{r}
+# Count graffiti incidents and pubs/bars in each census
+
+SF_graffiti <- SFshp_m %>%
+  mutate(
+    Gra_Count = lengths(
+      st_intersects(., Graffiti_m)
+    ),
+    PB_Count = lengths(
+      st_intersects(., SFpoints_m)
+    )
+  )
+```
+
+```{r}
+# standardized
+# Calculate graffiti and pub/bar density
+SF_graffiti <- SF_graffiti %>%
+  mutate(
+    Gra_Density = Gra_Count / area_km2,
+    PB_Density = PB_Count / area_km2
+  )
+```
+
+### data Validation 检查是否有缺失值NA
+```{r}
+# Check duplicated census tracts
+anyDuplicated(SF_graffiti$GEOID)
+
+# Check the number of rows
+nrow(SFshp_m)
+nrow(SF_graffiti)
+
+# Check the number of graffiti incidents
+sum(SF_graffiti$Gra_Count)
+nrow(Graffiti_m)
+
+# Check the number of pubs and bars
+sum(SF_graffiti$PB_Count)
+nrow(SFpoints_m)
+
+# Check missing values
+SF_graffiti %>%
+  st_drop_geometry() %>%
+  summarise(
+    across(everything(), ~ sum(is.na(.)))
+  )
+
+# Check CRS
+st_crs(SF_graffiti) == st_crs(Graffiti_m)
+st_crs(SF_graffiti) == st_crs(SFpoints_m)
+```
+
+## Data analysis
+### 统计学分析
+考虑到六小时的考试时间，这部分建议控制在 20–25 分钟，主要完成三个任务：
+- Summary Statistics：了解各变量的基本统计特征。
+- Distribution Analysis：检查数据分布、偏态及零值。
+- Outlier Analysis：识别异常值，为后续回归分析提供依据。
+```{r}
+# basic characteristics
+SF_graffiti %>%
+  st_drop_geometry() %>%
+  select(
+    area_km2,
+    Gra_Count,
+    PB_Count
+  ) %>%
+  summary()
+```
+```{r}
+# check the research variables
+SF_stats <- SF_graffiti %>%
+  st_drop_geometry() %>%
+  select(
+    Gra_Density,
+    PB_Density,
+    Percent_Poverty
+  )
+
+summary(SF_stats)
+```
+
+```{r}
+# 绘制四个变量的频数直方图
+SF_stats %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  ggplot(aes(x = Value)) +
+  geom_histogram(
+    bins = 30,
+    fill = "#247BA0",
+    colour = "white"
+  ) +
+  facet_wrap(
+    ~ Variable,
+    scales = "free",
+    ncol = 2
+  ) +
+  labs(
+    title = "Distribution of Research Variables",
+    x = NULL,
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```
+可以看出数据具有明显的右偏分布，说明数值在不同 Census Tract 之间存在不均衡
+
+### Exploratory Data Analysis 空间探索性分析
+可以用KDE也可以用别的：  
+Point Map	        展示原始点分布
+Choropleth Map	  展示各区域的数值差异
+KDE	              识别连续空间中的高密度区域
+Quadrat Analysis	检验点分布是否符合完全空间随机性
+DBSCAN	          识别空间点聚类
+Global Moran's I	检验整体空间自相关
+LISA	            识别局部空间集聚和空间异常值
+
+```{r}
+# 绘制XY的散点图
+SF_stats %>%
+  pivot_longer(
+    cols = -Gra_Density,
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  ggplot(aes(x = Value, y = Gra_Density)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    colour = "#247BA0"
+  ) +
+  facet_wrap(
+    ~ Variable,
+    scales = "free_x",
+    ncol = 3
+  ) +
+  labs(
+    title = "Relationships between Graffiti Density and Explanatory Variables",
+    x = NULL,
+    y = "Graffiti Density (per km²)"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+# KDE核密度分析
+# set a window as the borough boundary
+window <- as.owin(SFshp_m)
+
+#create a ppp object；创建ppp
+Graffiti_m <- st_transform(Graffiti_sf, 32610)
+coords <- st_coordinates(Graffiti_m)
+Graffiti.ppp <- ppp(
+  x = coords[,1],
+  y = coords[,2],
+  window = window
+)
+
+```
+
+```{r}
+# Check ppp object
+Graffiti.ppp %>%
+  plot(.,pch=16,cex=0.5, 
+       main="Graffti")
+```
+
+```{r}
+# KDE核密度分析，影响范围(直径sigma)的变化会影响最终结果
+## sigma1
+Graffiti.ppp %>%
+  density(., sigma=500) %>%
+  plot()
+```
+
+```{r}
+# Choropleth Map（分级设色地图）
+## 后续的贫困率和PBs都是按照 Census Tract 组织的
+## 因此使用分级设色地图能够为后续的变量比较和回归分析建立统一的空间分析单元
+tm_shape(SF_graffiti) +
+  tm_polygons(
+    fill = "Gra_Density",
+    fill.scale = tm_scale_intervals(
+      values = "brewer.blues",
+      style = "jenks"
+    ),
+    fill.legend = tm_legend(
+      title = "Graffiti Density (per km²)"
+    )
+  ) +
+  tm_compass() + 
+  tm_scalebar()
+```
+
+#### Moran's I
+```{r}
+# MOran's I = Spatial Weight Matrix + Moran's I
+
+# spatial weight matrix
+# Define Queen contiguity neighbours
+SF_nb <- poly2nb(SF_graffiti, queen = TRUE)
+
+# Check spatial neighbours
+summary(SF_nb)
+
+# Identify isolated census tracts
+isolated <- card(SF_nb) == 0
+sum(isolated)
+
+# Map isolated census tracts
+plot(st_geometry(SF_graffiti))
+
+plot(
+  st_geometry(SF_graffiti[isolated, ]),
+  col = "red",
+  add = TRUE
+)
+```
+结果表明，研究中存在一个没有邻居的孤立区域，根据地图，该区域为岛屿。
+One census tract has no spatial neighbours under the Queen contiguity criterion.
+So zero.policy is set to TRUE to retain this spatial unit.
+```{r}
+# Calculate Moran's I
+# Create row-standardised spatial weights
+SF_lw <- nb2listw(
+  SF_nb,
+  style = "W",
+  zero.policy = TRUE
+)
+
+# Global Moran's I test
+moran.test(
+  SF_graffiti$Gra_Density,
+  SF_lw,
+  zero.policy = TRUE
+)
+```
+The Global Moran's I statistic is 0.4225 (p < 0.001), indicating significant positive spatial autocorrelation in graffiti density across census tracts in San Francisco.
+This suggests that areas with similar graffiti densities tend to be spatially clustered rather than randomly distributed.
+
+```{r}
+# 扩展方法：Local Moran's I (LISA) + LISA clustering
+## 省略LISA就不能声称某个具体区域构成了统计显著的局部热点，因为 KDE 本身没有进行局部显著性检验
+SF_lisa <- localmoran(
+  SF_graffiti$Gra_Density,
+  SF_lw,
+  zero.policy = TRUE
+)
+
+head(SF_lisa)
+SF_lisa <- localmoran(
+  SF_graffiti$Gra_Density,
+  SF_lw,
+  zero.policy = TRUE
+)
+
+colnames(SF_lisa)
+
+gra_z <- as.numeric(scale(SF_graffiti$Gra_Density))
+
+lag_gra_z <- lag.listw(
+  SF_lw,
+  gra_z,
+  zero.policy = TRUE
+)
+
+SF_graffiti <- SF_graffiti %>%
+  mutate(
+    Ii = SF_lisa[, "Ii"],
+    Z_Ii = SF_lisa[, "Z.Ii"],
+    p_value = SF_lisa[, "Pr(z != E(Ii))"],
+    gra_z = gra_z,
+    lag_gra_z = lag_gra_z,
+    nbs = card(SF_nb)
+  ) %>%
+  mutate(
+    lisa_cluster = case_when(
+      nbs == 0 ~ "No neighbours",
+      p_value > 0.05 ~ "Not significant",
+      gra_z > 0 & lag_gra_z > 0 ~ "High-High",
+      gra_z < 0 & lag_gra_z < 0 ~ "Low-Low",
+      gra_z > 0 & lag_gra_z < 0 ~ "High-Low",
+      gra_z < 0 & lag_gra_z > 0 ~ "Low-High",
+      TRUE ~ "Not significant"
+    )
+  )
+
+tm_shape(SF_graffiti) +
+  tm_polygons(
+    fill = "lisa_cluster",
+    fill.scale = tm_scale_categorical(
+      values = c(
+        "High-High" = "#d7191c",
+        "Low-Low" = "#2c7bb6",
+        "High-Low" = "#fdae61",
+        "Low-High" = "#abd9e9",
+        "Not significant" = "grey85",
+        "No neighbours" = "black"
+      )
+    ),
+    fill.legend = tm_legend(
+      title = "LISA Cluster"
+    ),
+    col = "white",
+    lwd = 0.3
+  ) +
+  tm_layout(
+    main.title = "LISA Cluster Map of Graffiti Density",
+    frame = FALSE
+  ) +
+  tm_compass() +
+  tm_scalebar()
+```
+LISA聚类地图表明涂鸦高值聚集主要位于城市中部及中东部
+High-High clusters indicate hotspot areas where census tracts with high graffiti density are surrounded by similarly high-density neighbours, while Low-Low clusters indicate coldspot areas. High-Low and Low-High clusters represent spatial outliers.
+
+### Correlation Analysis (相关性分析)
+```{r}
+# Calculate Pearson correlation coefficients
+SF_cor <- cor(
+  SF_stats,
+  method = "pearson",
+  use = "complete.obs"
+)
+
+round(SF_cor, 3)
+
+library(corrplot)
+
+corrplot(
+  SF_cor,
+  method = "color",
+  type = "upper",
+  addCoef.col = "black",
+  tl.col = "black",
+  tl.srt = 45
+)
+```
+
+### OLS Regression
+```{r}
+# 1. Construct OLS Model 构建模型
+SF_model <- lm(
+  Gra_Density ~ Percent_Poverty + PB_Density,
+  data = SF_graffiti
+)
+
+# Model summary
+summary(SF_model)
+```
+
+```{r}
+# Model Diagnostics 模型诊断
+vif(SF_model)
+```
+
+```{r}
+# Check diagnostic Plots
+
+par(mfrow = c(2, 2))
+plot(SF_model)
+par(mfrow = c(1, 1))
+```
+RvF：线性模型可能没有充分捕捉变量之间的关系，而且明显低估了部分 Census Tract 的涂鸦密度
+QQ图：残差明显不符合正态分布假设，可能影响常规显著性检验和置信区间的可靠性
+Scale-Location：模型可能存在异方差
+RvL：130 具有非常大的残差，但杠杆值相对较低；4 和108具有较大的杠杆值，值得进一步检查
+----------------------------------线性假设仍未得到充分满足---------------------------------------------
+
+```{r}
+# Model Optimisation 模型优化
+# Model 2 — Log-linear Mode
+# Construct log-transformed OLS model
+SF_model_log <- lm(
+  log1p(Gra_Density) ~ Percent_Poverty +
+    PB_Density,
+  data = SF_graffiti
+)
+
+summary(SF_model_log)
+```
+
+```{r}
+# Check diagnostic Plots again
+par(mfrow = c(2, 2))
+plot(SF_model_log)
+par(mfrow = c(1, 1))
+```
+线性假设仍未得到充分满足
+```{r}
+# Log-log Model
+SF_model_log2 <- lm(
+  log1p(Gra_Density) ~
+    log1p(Percent_Poverty) +
+    log1p(PB_Density),
+  data = SF_graffiti
+)
+
+summary(SF_model_log2)
+```
+模型显示，贫困率与graffiti的密度关联性不显著，酒吧的密度则与graffiti密度有显著的正向关联。
+在控制酒吧密度后，没有充分的统计证据表明贫困率与涂鸦密度存在显著关联；而在控制贫困率后，酒吧密度越高的区域，往往具有越高的涂鸦密度
+All in all,在目前选取的两个自变量中，酒吧密度表现出了更明确的统计关联，而贫困率没有表现出显著的独立关联
+
+```{r}
+# Check diagnostic Plots again
+par(mfrow = c(2, 2))
+plot(SF_model_log2)
+par(mfrow = c(1, 1))
+```
+log-log的拟合度比前两个模型明显改善，选择log-log模型为最终模型
+
+#### VIF检验
+```{r}
+# Check multicollinearity
+vif(SF_model_log2)
+
+# Check sample size
+nobs(SF_model_log2)
+nrow(SF_graffiti)
+```
+结果说明 Log-log OLS 模型不存在明显的多重共线性问题，而且没有因缺失值损失研究样本
+
+#### Residual Moran's I
+```{r}
+# Add OLS residuals to spatial data
+SF_graffiti$Residuals <- residuals(SF_model_log2)
+
+# Map residuals
+tm_shape(SF_graffiti) +
+  tm_polygons(
+    fill = "Residuals",
+    fill.scale = tm_scale_intervals(
+      values = "brewer.rd_bu",
+      midpoint = 0,
+      style = "equal"
+    ),
+    fill.legend = tm_legend(
+      title = "OLS Residuals"
+    )
+  ) +
+  tm_compass() +
+  tm_scalebar()
+```
+说明旧金山市中心区域的涂鸦密度在被模型低估了，周边区域涂鸦密度则被高估。这说明 OLS 模型的高估和低估并不是随机地分布在城市中，而是表现出明显的空间聚集特征
+
+```{r}
+# Check spatial autocorrelation of residuals
+lm.morantest(
+  SF_model_log2,
+  SF_lw,
+  zero.policy = TRUE
+)
+```
+根据残差的 Moran's I 和对应的 p-value
+由于模型使用了对数转换，因此这里的实际值和预测值均为对数尺度下的涂鸦密度
+残差 Moran's I = 0.55 说明residual具有明显的正空间自相关
+
+总体来说，该模型仅能解释约22.47%的对数转换后的涂鸦密度变化，这表明其他因素也可能影响其空间分布。
+
+### Geographically Weighted Regression (GWR)
+```{r}
+# Check CRS
+st_crs(SF_graffiti)
+
+# create new varaibles
+# 根据model2创建新变量，方便后续 GWR 结果提取和制图
+SF_gwr <- SF_graffiti %>%
+  mutate(
+    log_Gra = log1p(Gra_Density),
+    log_Poverty = log1p(Percent_Poverty),
+    log_PB = log1p(PB_Density)
+  )
+```
+
+```{r}
+# Bandwidth Selection----Select optimal bandwidth
+SF_bw <- bw.gwr(
+  log_Gra ~ log_Poverty + log_PB,
+  data = SF_gwr,
+  approach = "AICc",
+  kernel = "bisquare",
+  adaptive = TRUE
+)
+
+SF_bw
+```
+
+```{r}
+# create GWR model
+SF_gwr_model <- gwr.basic(
+  log_Gra ~ log_Poverty + log_PB,
+  data = SF_gwr,
+  bw = SF_bw,
+  kernel = "bisquare",
+  adaptive = TRUE
+)
+
+SF_gwr_model
+```
+
+```{r}
+# mapping GWR
+
+# 提取 GWR 的空间分析结果
+SF_gwr_results <- st_as_sf(SF_gwr_model$SDF)
+names(SF_gwr_results)
+
+# Local Coefficients of Poverty
+tm_shape(SF_gwr_results) +
+  tm_polygons(
+    fill = "log_Poverty",
+    fill.scale = tm_scale_intervals(
+      values = "brewer.rd_bu",
+      midpoint = 0,
+      style = "equal"
+    ),
+    fill.legend = tm_legend(
+      title = "Local Poverty Coefficient"
+    )
+  ) +
+  tm_compass() +
+  tm_scalebar()
+```
+
+```{r}
+# Local Coefficients of Pub Density
+tm_shape(SF_gwr_results) +
+  tm_polygons(
+    fill = "log_PB",
+    fill.scale = tm_scale_intervals(
+      values = "brewer.rd_bu",
+      midpoint = 0,
+      style = "equal"
+    ),
+    fill.legend = tm_legend(
+      title = "Local Pub Density Coefficient"
+    )
+  ) +
+  tm_compass() +
+  tm_scalebar()
+```
+
+```{r}
+# local R2
+tm_shape(SF_gwr_results) +
+  tm_polygons(
+    fill = "Local_R2",
+    fill.scale = tm_scale_intervals(
+      values = "brewer.blues",
+      style = "jenks"
+    ),
+    fill.legend = tm_legend(
+      title = "Local R-squared"
+    )
+  ) +
+  tm_compass() +
+  tm_scalebar()
+```
+
+```{r}
+# Check available variables
+names(SF_gwr_results)
+
+# Check sample size
+nrow(SF_gwr_results)
+nrow(SF_graffiti)
+
+# Moran's I of GWR residuals
+moran.test(
+  SF_gwr_results$residual,
+  SF_lw,
+  zero.policy = TRUE
+)
+```
+
+```{r}
+# compare OLS with GWR
+# 用一张表对比OLS和GWR
+
+# Calculate AICc for OLS
+n <- nobs(SF_model_log2)
+k <- length(coef(SF_model_log2)) + 1
+
+OLS_AICc <- AIC(SF_model_log2) +
+  (2 * k * (k + 1)) / (n - k - 1)
+
+# Model comparison
+Model_comparison <- data.frame(
+  Model = c("OLS", "GWR"),
+
+  R2 = c(
+    summary(SF_model_log2)$r.squared,
+    SF_gwr_model$GW.diagnostic$gw.R2
+  ),
+
+  Adjusted_R2 = c(
+    summary(SF_model_log2)$adj.r.squared,
+    SF_gwr_model$GW.diagnostic$gwR2.adj
+  ),
+
+  AICc = c(
+    OLS_AICc,
+    SF_gwr_model$GW.diagnostic$AICc
+  ),
+
+  Residual_Moran_I = c(
+    0.557815360,
+    0.059328513
+  )
+)
+
+Model_comparison
+```
+R² 提高说明 GWR 能够解释更多的*因变量变异（Variation in the Dependent Variable）*
+残差莫兰指数下降说明 GWR 模型的*残余空间自相关（Residual Spatial Autocorrelation）*明显减弱
+--------------------------------------------结论-------------------------------------------------------
+与 OLS 模型相比，GWR 模型的 R² 从0.2247提高至0.7980，说明在考虑变量关系的空间差异之后，模型能够更好地解释不同区域之间的涂鸦密度差异
+解释因变量变异：模型在多大程度上能够解释为什么不同观测对象的因变量数值有高有低
+
+## Interpretation of results
+
+To account for the influence of area size on graffiti incidents, graffiti crimes were standardised in this analysis. The results show that areas with higher graffiti density in 2023 were mainly concentrated in central San Francisco, including Haight-Ashbury, the Mission District, and Castro/Upper Market. The highest graffiti density was observed in part of Haight-Ashbury (Census Tract 166.02). This spatial pattern may be associated with the demographic and socioeconomic characteristics of these neighbourhoods. Drawing on the findings of Shobe et al.(2018), this analysis selected 
+two potential explanatory variables: the neighbourhood poverty rate and the number of pubs and bars.
+
+The exploratory analysis suggests that存在一定的positive线性关系 between poverty rate，bar density and graffiti density。其中，poverty rate和graffiti distribution之间不存在明显的独立线性关系。bar density and graffiti distribution之间则存在一定程度的spatial correlation，OLS模型并不能完美地概括这几个变量之间的关系。
+
+One possible explanation is that pubs and bars may attract subcultural groups, some of which may be associated with graffiti-related offences. Therefore, areas with a high density of pubs and bars could be prioritised for graffiti monitoring and mitigation. This interpretation is consistent with the San Francisco Police Department's assessment of graffiti mitigation.
+
+实验also表明，poverty rate虽然在散点图上显示出了与涂鸦密度的正相关性，但是在OLS model上，却没有显示出显著的独立关联。这可能是因为poverty rate 和 graffiti density之间存在空间非平稳性。同时，poverty rate作为社会经济指标，可能不是直接影响graffiti density，而是通过影响街区管理、街区建筑空间等spatial factors对graffiti density 产生影响，但这仍然是一种需要进一步验证的理论解释。
+
+
+## criticality
+
+-Limitations
+1.涂鸦报告数量并不等同于涂鸦实际数量，市中心报告数量多/密度大可能有市区人流量大、目击者多
+2.模型对graffit density的解释度只有0.2247，证明还有其他因素对graffiti density产生影响，后期应该探索更多的相关变量（人口密度、土地利用、商业活动、街道人流等变量）与graffiti density之间的关系。
+3.残差的空间依赖性可能影响 OLS 显著性检验的可靠性
+
+-Research methods
+This practice is based on the basic analytical methods learned in class. As the course has not yet covered quantitative methods, this exercise only involves basic data retrieval, data analysis, and data visualisation. As the course progresses, appropriate analytical methods will be selected according to different research topics in the future, including multiple linear regression, spatial autocorrelation, DBSCAN clustering and so on.
+
+-Dataset
+To better incorporate geographical factors into the analysis, the neighbourhood boundaries of San Francisco should ideally have been displayed on the maps. However, due to the lack of relevant data on OSM and difficulties in downloading data from official government websites, this study was unable to find a suitable method to incorporate these boundaries. This is an area for further improvement.
+
+
+-------------------------------------------------------------------------------------------------------
+
+## Reference
+
+U.S. Census Bureau, U.S. Department of Commerce, (n.d.), Age and Sex, American Community Survey, ACS 5-Year Estimates Subject Tables, Table S0101, accessed on November 18, 2026, https://data.census.gov/table/ACSST5Y2023.S0101?q=S0101.
+
+U.S. Census Bureau, (n.d.), Poverty Status in the Past 12 Months, American Community Survey, ACS 5-Year Estimates Subject Tables, Table S1701, accessed on November 18, 2026, https://data.census.gov/table/ACSST5Y2023.S1701?g=010XX00US$8600000.
+
+Shobe, H. and Conklin, T. (2018) ‘Geographies of Graffiti Abatement: Zero
+Tolerance in Portland, San Francisco, and Seattle’, Professional Geographer,
+70(4), pp. 624–632. doi:10.1080/00330124.2018.1443476.
+
+San Francisco Police Department (n.d.) Graffiti Abatement. Available at: https://www.sanfranciscopolice.org/stay-safe/crime-prevention/graffiti-abatement (Accessed: 21 November 2026).
+
+San Francisco Public Works (n.d.) Graffiti. Available at: https://sfpublicworks.org/services/graffiti (Accessed: 21 November 2026).
+
+Megler, V., Banis, D. and Chang, H. (2014) ‘Spatial analysis of graffiti in San Francisco’, Applied Geography, 54, pp. 63–73. https://doi.org/10.1016/j.apgeog.2014.06.031.
+
+
