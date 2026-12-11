@@ -36,13 +36,17 @@ POI: Bars & pubs/public space/street
 Demographic Characteristics: age/gender/income(Shobe,H. & Conklin,T.,2018), Subcultural Groups(Megler et al., 2014)
 
 
+### Research Aim
+
+What suggestions can be provided for graffiti mitigation according to the research result？
+
+
 ### Question
 
 -Where were the hotspots of graffiti incidents in 2023?
 -How did graffiti density vary across neighbourhoods in Saint Francisco?
 -Is the spatial distribution of graffiti closely associated with bars & pubs density?
 -Is neighbourhood graffiti density closely associated with demographic characteristics, for example the number of people living in poverty?
--What suggestions can be provided for graffiti mitigation according to the research result？
 
 
 ### Plan
@@ -56,13 +60,18 @@ step02 data munging
 -For statistical data: Use left_join to merge all statistical data with the SHP vector data based on Census IDs.
 -For point data: Perform spatial joins between point data and geographic areas (st_join); match geographic areas with graffiti locations, bar distributions, demographic characteristics, and other relevant data.
 
-step03 data analysis
--KDE核密度分析
+step03 探索性分析
+-统计学探索：散点图等分析
+-空间探索：KDE核密度分析
 
-step04 visualization and analysis
-using basic method that learned from last six lessons, including tm_shape, tm_polygons and so on.
+step04 OLS回归分析
+相关性分析-以选择的自变量和因变量进行回归分析，构建多个幂模型，选取最合适的
+检验-检验模型的合理性和拟合度
 
-step05 summary and advice
+step05 GWR空间相关性分析
+optional，如果残差r方分析的结果得出极强的空间自相关，就对变量进行GWR分析
+
+step06 summary and advice
 -Propose recommendations for the graffiti incidents based on the analysis results.
 -Explain the limitations of this study
 
@@ -76,6 +85,7 @@ library(spatstat)
 library(spdep)
 library(car)
 library(GWmodel)
+library(corrplot)
 ```
 
 ### data loading
@@ -148,10 +158,10 @@ SFshp_m <- SFshp %>%
     area_km2
   )
 ```
+在qgis中查看shp之后，发现存在一个异常多边形，且没有数据点在这个多边形上，因此通过筛选的方式将其去除
 
 ```{r}
 # PBs
-
 SFpoints_m <- SFpoints %>%
   filter(
     as.integer(substr(timestamp, 1, 4)) <= 2023,
@@ -165,81 +175,75 @@ SFpoints_m <- SFpoints %>%
 
 ```{r}
 # Graffiti
-## Convert the CSV data into spatial points
-Graffiti_sf <- Graffiti_csv %>%
-  drop_na(Longitude, Latitude) %>%
+## 转变 the CSV data into spatial points
+Graffiti_m <- Graffiti_csv %>%
+  select(CaseID, Point) %>%
+  drop_na(Point) %>%
   st_as_sf(
-    coords = c("Longitude", "Latitude"),
+    wkt = "Point",
     crs = 4326
-  )
-
-## Transform CRS and select the study area
-
-Graffiti_m <- Graffiti_sf %>%
-  st_transform(32610) %>%
+  ) %>%
+  st_transform(32610) %>%  # Transform CRS and select the study area
   st_filter(SFshp_m)
 ```
+这段代码同时解决了以下冗余：
+- 删除未使用的 Request Details。
+- 删除正则表达式 extract()。
+- 删除中间变量 Longitude 和 Latitude。
+- 删除第二次 drop_na()。
+- 删除中间空间对象 Graffiti_sf。
+- 减少重复赋值。
+这种写法比原本的方法更直接，也符合老师课程中使用管道连接数据处理和空间转换函数的整体风格。
+*需要说明的是，直接使用 WKT 的前提是原始坐标字段格式有效，并且确实使用 WGS84 经纬度坐标。没有原始 CSV，暂时无法验证全部记录是否符合该条件。*
+
 
 ```{r}
 # Poverty.csv
-## Clean geographic area names
-
+# Clean poverty data
 Poverty_clean <- Poverty_csv %>%
   mutate(
     `Geographic Area Name` = str_remove(
       `Geographic Area Name`,
       "; San Francisco County; California"
     )
+  ) %>%
+  select(
+    `Geographic Area Name`,
+    Percent_Poverty
   )
 ```
 
 ```{r}
-## join Poverty
-SFshp84 <- SFshp84 %>%
-  left_join(
-    Poverty_csv,
-    by = c("NAMELSAD" = "Geographic Area Name")
-  )
-
-```
-
-```{r}
-# check join key
-anyDuplicated(AgeSex_clean$`Geographic Area Name`)
+## Check duplicated join keys
 anyDuplicated(Poverty_clean$`Geographic Area Name`)
 ```
 
 ```{r}
-# Join AgeSex and Poverty data
+## Join poverty data
 SFshp_m <- SFshp_m %>%
-  left_join(
-    AgeSex_clean,
-    by = c("NAMELSAD" = "Geographic Area Name")
-  ) %>%
   left_join(
     Poverty_clean,
     by = c("NAMELSAD" = "Geographic Area Name")
   )
 ```
 
-这是相比原始代码最重要的修改
-直接统计每个 Census Tract 内的 Graffiti 和 Pubs & Bars 数量
 ```{r}
-# Count graffiti incidents and pubs/bars in each census
-
+## Count graffiti incidents and pubs/bars in each census
 SF_graffiti <- SFshp_m %>%
   mutate(
     Gra_Count = lengths(
-      st_intersects(., Graffiti_m)
-    ),
+      st_intersects(., Graffiti_m)),
     PB_Count = lengths(
-      st_intersects(., SFpoints_m)
-    )
+      st_intersects(., SFpoints_m)), 
+    Gra_Density = Gra_Count / area_km2,
+    PB_Density = PB_Count / area_km2
   )
 ```
+这是相比原始代码最重要的修改，直接统计每个 Census Tract 内的 Graffiti 和 Pubs & Bars 数量
+
 
 ```{r}
-# standardized
+## standardized
 # Calculate graffiti and pub/bar density
 SF_graffiti <- SF_graffiti %>%
   mutate(
@@ -247,11 +251,16 @@ SF_graffiti <- SF_graffiti %>%
     PB_Density = PB_Count / area_km2
   )
 ```
+通过密度对变量进行标准化，消除census面积对变量产生数量的影响
 
 ### data Validation 检查是否有缺失值NA
 ```{r}
-# Check duplicated census tracts
+## 检查是否存在重复项
+
+# SF_graffiti 中是否存在重复的 Census Tract（普查区）编号
 anyDuplicated(SF_graffiti$GEOID)
+# 是否存在重复的涂鸦事件编号（CaseID）
+anyDuplicated(Graffiti_m$CaseID)
 
 # Check the number of rows
 nrow(SFshp_m)
@@ -278,13 +287,14 @@ st_crs(SF_graffiti) == st_crs(SFpoints_m)
 ```
 
 ## Data analysis
-### 统计学分析
+### 统计学探索
 考虑到六小时的考试时间，这部分建议控制在 20–25 分钟，主要完成三个任务：
 - Summary Statistics：了解各变量的基本统计特征。
 - Distribution Analysis：检查数据分布、偏态及零值。
 - Outlier Analysis：识别异常值，为后续回归分析提供依据。
 ```{r}
-# basic characteristics
+## create Statistic SF
+# check the basic characteristics
 SF_graffiti %>%
   st_drop_geometry() %>%
   select(
@@ -295,6 +305,7 @@ SF_graffiti %>%
   summary()
 ```
 ```{r}
+## create Statistic SF
 # check the research variables
 SF_stats <- SF_graffiti %>%
   st_drop_geometry() %>%
@@ -308,7 +319,7 @@ summary(SF_stats)
 ```
 
 ```{r}
-# 绘制四个变量的频数直方图
+## 绘制三个变量的频数直方图
 SF_stats %>%
   pivot_longer(
     cols = everything(),
@@ -332,21 +343,14 @@ SF_stats %>%
     y = "Frequency"
   ) +
   theme_minimal()
-```
-可以看出数据具有明显的右偏分布，说明数值在不同 Census Tract 之间存在不均衡
 
-### Exploratory Data Analysis 空间探索性分析
-可以用KDE也可以用别的：  
-Point Map	        展示原始点分布
-Choropleth Map	  展示各区域的数值差异
-KDE	              识别连续空间中的高密度区域
-Quadrat Analysis	检验点分布是否符合完全空间随机性
-DBSCAN	          识别空间点聚类
-Global Moran's I	检验整体空间自相关
-LISA	            识别局部空间集聚和空间异常值
+# 使用 pivot_longer() 和 facet_wrap() 绘制多个变量的分布
+```
+可以看出数据具有明显的*右偏分布*和*长尾效应*，说明数值在不同 Census Tract 之间存在不均衡
+大部分观测值集中在较低的数值范围，极高值可能对后续回归分析产生较大的影响
 
 ```{r}
-# 绘制XY的散点图
+# 绘制两个变量的散点图
 SF_stats %>%
   pivot_longer(
     cols = -Gra_Density,
@@ -363,7 +367,7 @@ SF_stats %>%
   facet_wrap(
     ~ Variable,
     scales = "free_x",
-    ncol = 3
+    ncol = 2
   ) +
   labs(
     title = "Relationships between Graffiti Density and Explanatory Variables",
@@ -372,21 +376,36 @@ SF_stats %>%
   ) +
   theme_minimal()
 ```
+-*Positive relationship正相关关系*：两条拟合线均呈上升趋势，说明酒吧密度和贫困率均与涂鸦密度呈现初步的正相关关系
+-Skewed distribution偏态分布：大量观测值集中在左下方，进一步印证了之前直方图中呈现的*右偏分布特征*
+-Potential outliers潜在异常值：部分census具有极高的涂鸦密度，即使其酒吧密度或贫困率较低
+
+### Exploratory Data Analysis 空间探索性分析
+可以用KDE也可以用别的：  
+Point Map	        展示原始点分布
+Choropleth Map	  展示各区域的数值差异
+KDE	              识别连续空间中的高密度区域
+Quadrat Analysis	检验点分布是否符合完全空间随机性
+DBSCAN	          识别空间点聚类
+Global Moran's I	检验整体空间自相关
+LISA	            识别局部空间集聚和空间异常值
 
 ```{r}
 # KDE核密度分析
 # set a window as the borough boundary
-window <- as.owin(SFshp_m)
+window <- SFshp_m %>%
+  st_union() %>%
+  # st_union()：将所有 census tracts 合并成一个研究区域，而不是把每个 census tract 当作独立的分析窗口
+  as.owin()
 
-#create a ppp object；创建ppp
-Graffiti_m <- st_transform(Graffiti_sf, 32610)
+# create a ppp object；创建ppp
 coords <- st_coordinates(Graffiti_m)
+
 Graffiti.ppp <- ppp(
-  x = coords[,1],
-  y = coords[,2],
+  x = coords[, 1],
+  y = coords[, 2],
   window = window
 )
-
 ```
 
 ```{r}
@@ -398,16 +417,18 @@ Graffiti.ppp %>%
 
 ```{r}
 # KDE核密度分析，影响范围(直径sigma)的变化会影响最终结果
-## sigma1
+## sigma选择250
 Graffiti.ppp %>%
-  density(., sigma=500) %>%
+  density(., sigma=250) %>%
   plot()
 ```
+选择250的带宽，以识别邻里尺度的空间分布模式，同时保留局部空间差异。
+根据KDE结果，旧金山市中心地区的涂鸦密度更高，尤其是市区的西南部区域
 
 ```{r}
-# Choropleth Map（分级设色地图）
-## 后续的贫困率和PBs都是按照 Census Tract 组织的
-## 因此使用分级设色地图能够为后续的变量比较和回归分析建立统一的空间分析单元
+## Choropleth Map（分级设色地图）
+# 后续的贫困率和PBs都是按照 Census Tract 组织的
+# 因此使用分级设色地图能够为后续的变量比较和回归分析建立统一的空间分析单元
 tm_shape(SF_graffiti) +
   tm_polygons(
     fill = "Gra_Density",
@@ -422,23 +443,25 @@ tm_shape(SF_graffiti) +
   tm_compass() + 
   tm_scalebar()
 ```
+涂鸦密度具有明显的空间分布差异，总体呈现出市中心密度较高、郊区密度较低的特点
 
-#### Moran's I
+#### Moran's I = Spatial Weight Matrix + Moran's I
 ```{r}
-# MOran's I = Spatial Weight Matrix + Moran's I
+## spatial weight matrix
+# 判断census是否孤立，首先需要定义空间邻接关系（Spatial neighbours）
 
-# spatial weight matrix
-# Define Queen contiguity neighbours
-SF_nb <- poly2nb(SF_graffiti, queen = TRUE)
+# Define Queen contiguity neighbours 定义邻接关系
+SF_nb <- SF_graffiti %>%
+  poly2nb(., queen = TRUE)
 
-# Check spatial neighbours
+# Check spatial neighbours 检查空间邻居
 summary(SF_nb)
 
-# Identify isolated census tracts
+# Identify isolated census tracts 检查是否存在孤立的census
 isolated <- card(SF_nb) == 0
 sum(isolated)
 
-# Map isolated census tracts
+# Map isolated census tracts 检查并标出孤立区
 plot(st_geometry(SF_graffiti))
 
 plot(
@@ -450,16 +473,19 @@ plot(
 结果表明，研究中存在一个没有邻居的孤立区域，根据地图，该区域为岛屿。
 One census tract has no spatial neighbours under the Queen contiguity criterion.
 So zero.policy is set to TRUE to retain this spatial unit.
+
 ```{r}
-# Calculate Moran's I
-# Create row-standardised spatial weights
+## calculate spatial weight matrix
+
 SF_lw <- nb2listw(
   SF_nb,
   style = "W",
   zero.policy = TRUE
 )
+```
 
-# Global Moran's I test
+```{r}
+## Global Moran's I
 moran.test(
   SF_graffiti$Gra_Density,
   SF_lw,
@@ -479,13 +505,6 @@ SF_lisa <- localmoran(
 )
 
 head(SF_lisa)
-SF_lisa <- localmoran(
-  SF_graffiti$Gra_Density,
-  SF_lw,
-  zero.policy = TRUE
-)
-
-colnames(SF_lisa)
 
 gra_z <- as.numeric(scale(SF_graffiti$Gra_Density))
 
@@ -502,9 +521,7 @@ SF_graffiti <- SF_graffiti %>%
     p_value = SF_lisa[, "Pr(z != E(Ii))"],
     gra_z = gra_z,
     lag_gra_z = lag_gra_z,
-    nbs = card(SF_nb)
-  ) %>%
-  mutate(
+    nbs = card(SF_nb),
     lisa_cluster = case_when(
       nbs == 0 ~ "No neighbours",
       p_value > 0.05 ~ "Not significant",
@@ -543,7 +560,7 @@ tm_shape(SF_graffiti) +
   tm_scalebar()
 ```
 LISA聚类地图表明涂鸦高值聚集主要位于城市中部及中东部
-High-High clusters indicate hotspot areas where census tracts with high graffiti density are surrounded by similarly high-density neighbours, while Low-Low clusters indicate coldspot areas. High-Low and Low-High clusters represent spatial outliers.
+*High-High clusters indicate hotspot areas where census tracts with high graffiti density are surrounded by similarly high-density neighbours, while Low-Low clusters indicate coldspot areas. High-Low and Low-High clusters represent spatial outliers.*
 
 ### Correlation Analysis (相关性分析)
 ```{r}
@@ -551,13 +568,12 @@ High-High clusters indicate hotspot areas where census tracts with high graffiti
 SF_cor <- cor(
   SF_stats,
   method = "pearson",
-  use = "complete.obs"
+  use = "complete.obs" # 仅使用完整观测值
 )
 
 round(SF_cor, 3)
 
-library(corrplot)
-
+# 可视化矩阵
 corrplot(
   SF_cor,
   method = "color",
@@ -567,27 +583,35 @@ corrplot(
   tl.srt = 45
 )
 ```
+矩阵显示，变量之间存在一定程度的正相关性。
+变量之间的相关性在0.2-0.3左右，显示出变量间较弱的正相关性；目前也没有明显的严重多重共线性迹象
 
 ### OLS Regression
+老师在 *Chapter 8 — Explaining spatial patterns* [https://andrewmaclachlan.github.io/CASA0005repo/explaining-spatial-patterns.html] 
+中采用了*逐步建立模型 + 检查相关关系 + 进行模型诊断 + 选择最终模型*的思路
 ```{r}
-# 1. Construct OLS Model 构建模型
+## Construct OLS Model 构建模型
+
+# create new varaibles
+# 为防止模型拟合不佳，先创建新log变量，方便后续 OLS/GWR 的运算
+SF_gwr <- SF_graffiti %>%
+  mutate(
+    log_Gra = log1p(Gra_Density),
+    log_Poverty = log1p(Percent_Poverty),
+    log_PB = log1p(PB_Density)
+  )
+```
+
+```{r}
+# Model 1: Original OLS model
 SF_model <- lm(
   Gra_Density ~ Percent_Poverty + PB_Density,
   data = SF_graffiti
 )
 
-# Model summary
 summary(SF_model)
-```
 
-```{r}
-# Model Diagnostics 模型诊断
-vif(SF_model)
-```
-
-```{r}
-# Check diagnostic Plots
-
+# Model diagnostics 模型诊断
 par(mfrow = c(2, 2))
 plot(SF_model)
 par(mfrow = c(1, 1))
@@ -599,47 +623,46 @@ RvL：130 具有非常大的残差，但杠杆值相对较低；4 和108具有�
 ----------------------------------线性假设仍未得到充分满足---------------------------------------------
 
 ```{r}
-# Model Optimisation 模型优化
+## Model Optimisation 模型优化
+
 # Model 2 — Log-linear Mode
 # Construct log-transformed OLS model
 SF_model_log <- lm(
-  log1p(Gra_Density) ~ Percent_Poverty +
+  log_Gra ~ Percent_Poverty +
     PB_Density,
   data = SF_graffiti
 )
 
 summary(SF_model_log)
-```
 
-```{r}
 # Check diagnostic Plots again
 par(mfrow = c(2, 2))
 plot(SF_model_log)
 par(mfrow = c(1, 1))
 ```
-线性假设仍未得到充分满足
+根据诊断图，线性假设仍未得到充分满足
+
 ```{r}
 # Log-log Model
 SF_model_log2 <- lm(
-  log1p(Gra_Density) ~
-    log1p(Percent_Poverty) +
-    log1p(PB_Density),
+  log_Gra ~
+    log_Poverty +
+    log_PB,
   data = SF_graffiti
 )
 
 summary(SF_model_log2)
-```
-模型显示，贫困率与graffiti的密度关联性不显著，酒吧的密度则与graffiti密度有显著的正向关联。
-在控制酒吧密度后，没有充分的统计证据表明贫困率与涂鸦密度存在显著关联；而在控制贫困率后，酒吧密度越高的区域，往往具有越高的涂鸦密度
-All in all,在目前选取的两个自变量中，酒吧密度表现出了更明确的统计关联，而贫困率没有表现出显著的独立关联
 
-```{r}
 # Check diagnostic Plots again
 par(mfrow = c(2, 2))
 plot(SF_model_log2)
 par(mfrow = c(1, 1))
 ```
+模型显示，贫困率与graffiti的密度关联性不显著，酒吧的密度则与graffiti密度有显著的正向关联。
+在控制酒吧密度后，没有充分的统计证据表明贫困率与涂鸦密度存在显著关联；而在控制贫困率后，酒吧密度越高的区域，往往具有越高的涂鸦密度
+All in all,在目前选取的两个自变量中，酒吧密度表现出了更明确的统计关联，而贫困率没有表现出显著的独立关联
 log-log的拟合度比前两个模型明显改善，选择log-log模型为最终模型
+
 
 #### VIF检验
 ```{r}
@@ -693,15 +716,6 @@ lm.morantest(
 ```{r}
 # Check CRS
 st_crs(SF_graffiti)
-
-# create new varaibles
-# 根据model2创建新变量，方便后续 GWR 结果提取和制图
-SF_gwr <- SF_graffiti %>%
-  mutate(
-    log_Gra = log1p(Gra_Density),
-    log_Poverty = log1p(Percent_Poverty),
-    log_PB = log1p(PB_Density)
-  )
 ```
 
 ```{r}
